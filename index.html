@@ -1,0 +1,849 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Lari Aksara Bali</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#292018">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+  *{box-sizing:border-box;font-family:system-ui,sans-serif;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100dvh;overflow:hidden;background:#87ceeb}
+  #game{position:fixed;inset:0;touch-action:none}
+  .hud{position:fixed;top:10px;left:10px;right:10px;display:flex;
+       justify-content:space-between;pointer-events:none;z-index:5}
+  .box{background:rgba(0,0,0,.55);color:#fff;padding:8px 14px;border-radius:12px;
+       font-weight:800;font-size:18px;text-align:center}
+  .box small{display:block;font-size:10px;color:#cbd5e1;letter-spacing:1px}
+  #clue{position:fixed;top:80px;left:50%;transform:translateX(-50%);
+        z-index:5;background:rgba(0,0,0,.62);color:#fff;border:2px solid #facc15;
+        border-radius:14px;padding:5px 24px;text-align:center;pointer-events:none;
+        white-space:nowrap}
+  #clue small{display:block;font-size:10px;color:#fde68a;letter-spacing:2px}
+  #clue b{font-size:36px;letter-spacing:3px;line-height:1.15}
+  #clue.pop{animation:pop .35s}
+  @keyframes pop{40%{transform:translateX(-50%) scale(1.25)}}
+  #clue.wrong{border-color:#ef4444;animation:shake .35s}
+  @keyframes shake{20%{transform:translateX(calc(-50% - 9px))}
+                   45%{transform:translateX(calc(-50% + 9px))}
+                   70%{transform:translateX(calc(-50% - 6px))}
+                   90%{transform:translateX(calc(-50% + 4px))}}
+  #hearts{position:fixed;top:158px;left:50%;transform:translateX(-50%);
+          z-index:5;font-size:26px;letter-spacing:4px;pointer-events:none;
+          text-shadow:0 2px 6px rgba(0,0,0,.55)}
+  #hearts.hurt{animation:heartHurt .45s}
+  #hearts.heal{animation:heartHeal .55s}
+  @keyframes heartHurt{40%{transform:translateX(-50%) scale(1.45)}}
+  @keyframes heartHeal{40%{transform:translateX(-50%) scale(1.35)}}
+  #flash{position:fixed;inset:0;background:rgba(239,68,68,.45);
+         z-index:8;pointer-events:none;opacity:0;transition:opacity .35s}
+  #msg{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+       z-index:10;background:rgba(0,0,0,.45)}
+  .card{background:#292018;color:#fff;border-radius:16px;padding:24px;
+        text-align:center;max-width:360px;width:92%;border:3px solid #b45309}
+  .card h2{margin:0 0 8px}.card p{color:#e7d8c9;line-height:1.7}
+  .card button{background:#b45309;color:#fff;border:0;border-radius:10px;
+               padding:14px 28px;font-size:17px;font-weight:800;cursor:pointer}
+</style>
+</head>
+<body>
+<div id="game"></div>
+<div class="hud">
+  <div class="box"><small>JARAK</small><span id="dist">0</span>m</div>
+  <div class="box"><small>⭐ BINTANG</small><span id="stars">0</span></div>
+  <div class="box"><small>📖 KATA SELESAI</small><span id="words">0</span></div>
+</div>
+<div id="clue"><small id="clueLabel">SUSUN KATA</small><b id="clueText">BO LA</b></div>
+<div id="hearts">❤️❤️❤️</div>
+<div id="flash"></div>
+<div id="msg"><div class="card" id="card"></div></div>
+
+<script type="importmap">
+{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js"}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+/* ================= Suara ================= */
+let audioCtx=null;
+function initAudio(){
+  if(!audioCtx)audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+  if(audioCtx.state==='suspended')audioCtx.resume();
+}
+function playOof(volume=.5,pitch=1){
+  if(!audioCtx)return;
+  const t=audioCtx.currentTime;
+  const osc=audioCtx.createOscillator();osc.type='sawtooth';
+  osc.frequency.setValueAtTime(340*pitch,t);
+  osc.frequency.exponentialRampToValueAtTime(85*pitch,t+.22);
+  const f=audioCtx.createBiquadFilter();f.type='bandpass';f.Q.value=1.1;
+  f.frequency.setValueAtTime(900*pitch,t);
+  f.frequency.exponentialRampToValueAtTime(320*pitch,t+.22);
+  const g=audioCtx.createGain();
+  g.gain.setValueAtTime(0,t);
+  g.gain.linearRampToValueAtTime(volume,t+.015);
+  g.gain.exponentialRampToValueAtTime(.001,t+.28);
+  osc.connect(f);f.connect(g);g.connect(audioCtx.destination);
+  osc.start(t);osc.stop(t+.3);
+}
+function playCorrect(){
+  if(!audioCtx)return;
+  const t=audioCtx.currentTime;
+  [784,988,1319].forEach((freq,i)=>{
+    const o=audioCtx.createOscillator();o.type='sine';
+    o.frequency.value=freq;
+    const g=audioCtx.createGain();
+    g.gain.setValueAtTime(.16,t+i*.08);
+    g.gain.exponentialRampToValueAtTime(.001,t+i*.08+.3);
+    o.connect(g);g.connect(audioCtx.destination);
+    o.start(t+i*.08);o.stop(t+i*.08+.32);
+  });
+}
+function playStar(){
+  if(!audioCtx)return;
+  const t=audioCtx.currentTime;
+  const o=audioCtx.createOscillator();o.type='sine';
+  o.frequency.setValueAtTime(1320,t);
+  o.frequency.setValueAtTime(1760,t+.06);
+  const g=audioCtx.createGain();
+  g.gain.setValueAtTime(.12,t);
+  g.gain.exponentialRampToValueAtTime(.001,t+.2);
+  o.connect(g);g.connect(audioCtx.destination);
+  o.start(t);o.stop(t+.22);
+}
+
+/* ================= Tantangan Kata Aksara Bali ================= */
+const BASE={h:'ᬳ',n:'ᬦ',c:'ᬘ',r:'ᬭ',k:'ᬓ',d:'ᬤ',t:'ᬢ',s:'ᬲ',
+            w:'ᬯ',l:'ᬮ',m:'ᬫ',g:'ᬕ',b:'ᬩ',ng:'ᬗ',p:'ᬧ',
+            j:'ᬚ',y:'ᬬ',ny:'ᬜ'};
+const VOWEL={a:'',i:'ᬶ',u:'ᬸ',e:'ᬾ',o:'ᭀ'};
+function glyphOf(syl){
+  const m=syl.match(/^(ng|ny|[a-z])([aiueo])$/);
+  return BASE[m[1]]+VOWEL[m[2]];
+}
+const WORDS2=[
+  ['bo','la'],['ma','ta'],['ku','da'],['sa','pi'],['ba','bi'],
+  ['na','si'],['su','su'],['bu','ku'],['to','pi'],['ka','ki'],
+  ['ja','ri'],['ru','sa'],['gu','la'],['ko','pi'],['ro','ti'],
+  ['ba','ju'],['me','ja'],['le','le'],['ga','ja'],['pu','la'],
+  ['hi','du'],['ci','ta'],['de','sa'],['ta','ni'],['wa','ni'],
+  ['yu','ki'],['nya','yi'],['nga','ri'],['ji','wa'],['ra','ja'],
+  ['pu','ri'],['gi','ri'],['tu','gu'],['ba','tu'],['ka','yu'],
+  ['bu','nga'],['si','nga'],['ha','ri'],['ma','du']
+];
+const WORDS3=[
+  ['se','pe','da'],['ke','re','ta'],['se','pa','tu'],
+  ['ke','la','pa'],['bu','a','ya'],['ma','ta','ha','ri'],
+  ['se','ko','la'],['ke','ra','ba'],['pe','sa','wa'],
+  ['bu','da','ya'],['ne','ga','ra'],['sa','ha','ya'],
+  ['ma','nu','sa'],['ke','lu','a'],['pe','ta','ni'],
+  ['ci','ta','ra'],['wa','ri','sa']
+];
+let lastDecoy=null,sinceTarget=0;
+function pickDecoy(target){
+  const m=target.match(/^(ng|ny|[a-z])([aiueo])$/);
+  const cons=m[1],vow=m[2];
+  let pool;
+  if(Math.random()<.5){
+    pool=Object.keys(VOWEL).filter(v=>v!==vow).map(v=>cons+v);
+  }else{
+    pool=Object.keys(BASE).filter(c=>c!==cons).map(c=>c+vow);
+  }
+  pool=pool.filter(s=>s!==lastDecoy);
+  const decoy=pool[Math.floor(Math.random()*pool.length)];
+  lastDecoy=decoy;
+  return decoy;
+}
+let word=null,sylIndex=0,foundCount=0,starCount=0,letterRow=0;
+let shakeTimer=0,hearts=3;
+const letters=[];
+const clueEl=document.getElementById('clue');
+const clueText=document.getElementById('clueText');
+const clueLabel=document.getElementById('clueLabel');
+const heartsEl=document.getElementById('hearts');
+function renderHearts(){
+  heartsEl.textContent='❤️'.repeat(Math.max(0,hearts))
+    +'🖤'.repeat(Math.max(0,3-hearts));
+}
+function renderClue(){
+  if(!word)return;
+  clueText.innerHTML=word.map((syl,i)=>{
+    if(i<sylIndex)
+      return '<span style="color:#facc15">'+glyphOf(syl)+'</span>';
+    if(i===sylIndex)return '<u>'+syl.toUpperCase()+'</u>';
+    return syl.toUpperCase();
+  }).join(' ');
+  clueLabel.textContent='SUSUN KATA · HURUF '+(sylIndex+1)+'/'+word.length;
+}
+function newWord(){
+  const pool=foundCount>=5?[...WORDS2,...WORDS3]:WORDS2;
+  let next;
+  do{next=pool[Math.floor(Math.random()*pool.length)];}
+  while(word&&next===word);
+  word=next;sylIndex=0;sinceTarget=0;
+  renderClue();
+  clueEl.classList.remove('pop');void clueEl.offsetWidth;
+  clueEl.classList.add('pop');
+}
+function wrongFeedback(){
+  hearts--;
+  renderHearts();
+  heartsEl.classList.remove('hurt','heal');void heartsEl.offsetWidth;
+  heartsEl.classList.add('hurt');
+  playOof(.45,1.35);
+  navigator.vibrate?.(180);
+  shakeTimer=.4;
+  speed=Math.min(MAX_SPEED,speed+2.5);
+  const flash=document.getElementById('flash');
+  flash.style.transition='none';flash.style.opacity=1;
+  requestAnimationFrame(()=>{
+    flash.style.transition='opacity .35s';flash.style.opacity=0;
+  });
+  clueEl.classList.remove('wrong');void clueEl.offsetWidth;
+  clueEl.classList.add('wrong');
+  setTimeout(()=>clueEl.classList.remove('wrong'),380);
+  if(hearts<=0)gameOver('Hati habis! 💔');
+}
+function healHeart(){
+  if(hearts>=3)return false;
+  hearts++;
+  renderHearts();
+  heartsEl.classList.remove('hurt','heal');void heartsEl.offsetWidth;
+  heartsEl.classList.add('heal');
+  return true;
+}
+function makeLetterSprite(glyph){
+  const c=document.createElement('canvas');c.width=c.height=256;
+  const x=c.getContext('2d');
+  x.beginPath();x.arc(128,128,112,0,Math.PI*2);
+  x.fillStyle='rgba(41,32,24,.88)';x.fill();
+  x.lineWidth=10;x.strokeStyle='#facc15';x.stroke();
+  x.font='140px "Noto Sans Balinese","Segoe UI",sans-serif';
+  x.textAlign='center';x.textBaseline='middle';
+  x.fillStyle='#fff7d6';
+  x.fillText(glyph,128,142);
+  const spr=new THREE.Sprite(new THREE.SpriteMaterial({
+    map:new THREE.CanvasTexture(c),transparent:true,depthWrite:false}));
+  spr.scale.set(2.4,2.4,1);
+  return spr;
+}
+function makeStarSprite(){
+  const c=document.createElement('canvas');c.width=c.height=256;
+  const x=c.getContext('2d');
+  x.beginPath();
+  for(let i=0;i<10;i++){
+    const r=i%2?48:108,a=-Math.PI/2+i*Math.PI/5;
+    const px=128+Math.cos(a)*r,py=128+Math.sin(a)*r;
+    i?x.lineTo(px,py):x.moveTo(px,py);
+  }
+  x.closePath();
+  x.fillStyle='#facc15';x.fill();
+  x.lineWidth=9;x.strokeStyle='#b45309';x.stroke();
+  const spr=new THREE.Sprite(new THREE.SpriteMaterial({
+    map:new THREE.CanvasTexture(c),transparent:true,depthWrite:false}));
+  spr.scale.set(1.9,1.9,1);
+  return spr;
+}
+function spawnLetters(z,obstacleLanes=[]){
+  letterRow++;
+  if(letterRow%2!==0)return;
+  const target=word[sylIndex];
+  let kind;
+  if(sinceTarget>=2)kind='target';
+  else{
+    const r=Math.random();
+    kind=r<.55?'target':r<.9?'decoy':'star';
+  }
+  if(kind==='target')sinceTarget=0;
+  else if(kind==='decoy')sinceTarget++;
+  const lane=kind==='target'&&obstacleLanes.length&&Math.random()<.7
+    ?obstacleLanes[Math.floor(Math.random()*obstacleLanes.length)]
+    :Math.floor(Math.random()*3);
+  const syl=kind==='target'?target
+    :kind==='decoy'?pickDecoy(target):null;
+  const spr=kind==='star'
+    ?makeStarSprite():makeLetterSprite(glyphOf(syl));
+  const baseY=kind==='target'&&Math.random()<.4?3.15:1.7;
+  spr.position.set(LANES[lane],baseY,z);
+  scene.add(spr);
+  letters.push({mesh:spr,isLetter:kind!=='star',baseY,taken:false,syl});
+}
+
+/* ================= Scene ================= */
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.setSize(innerWidth,innerHeight);
+renderer.shadowMap.enabled=true;
+document.getElementById('game').appendChild(renderer.domElement);
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x87ceeb);
+scene.fog=new THREE.Fog(0x87ceeb,55,130);
+const camera=new THREE.PerspectiveCamera(62,innerWidth/innerHeight,.1,300);
+scene.add(new THREE.HemisphereLight(0xffffff,0x665533,1.15));
+const sun=new THREE.DirectionalLight(0xffffff,2.1);
+sun.position.set(25,45,15);sun.castShadow=true;
+sun.shadow.camera.left=-30;sun.shadow.camera.right=30;
+sun.shadow.camera.top=40;sun.shadow.camera.bottom=-40;
+scene.add(sun);
+const LANES=[-3.4,0,3.4];
+
+/* ================= Jalan ================= */
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(90,260),
+  new THREE.MeshStandardMaterial({color:0x58a447}));
+ground.rotation.x=-Math.PI/2;ground.position.z=-90;
+ground.receiveShadow=true;scene.add(ground);
+const road=new THREE.Mesh(new THREE.PlaneGeometry(11.5,260),
+  new THREE.MeshStandardMaterial({color:0xb08954}));
+road.rotation.x=-Math.PI/2;road.position.set(0,.02,-90);
+road.receiveShadow=true;scene.add(road);
+const dashes=[];
+const dashGeo=new THREE.PlaneGeometry(.22,2.2);
+const dashMat=new THREE.MeshStandardMaterial({color:0xf5e6c8});
+for(const x of[-1.7,1.7])for(let i=0;i<34;i++){
+  const d=new THREE.Mesh(dashGeo,dashMat);
+  d.rotation.x=-Math.PI/2;d.position.set(x,.04,8-i*4);
+  scene.add(d);dashes.push(d);
+}
+const sideObjs=[];
+const postGeo=new THREE.BoxGeometry(.18,1.1,.18);
+const railGeo=new THREE.BoxGeometry(.1,.16,4);
+const woodMat=new THREE.MeshStandardMaterial({color:0x8b5a2b});
+const trunkGeo=new THREE.CylinderGeometry(.28,.4,1.8,6);
+const leafGeo=new THREE.ConeGeometry(1.8,4.2,8);
+const trunkMat=new THREE.MeshStandardMaterial({color:0x795548});
+const leafMat=new THREE.MeshStandardMaterial({color:0x2e7d32});
+for(let i=0;i<30;i++){
+  const seg=new THREE.Group();
+  for(const side of[-1,1]){
+    const post=new THREE.Mesh(postGeo,woodMat);
+    post.position.set(side*6.4,.55,0);seg.add(post);
+    for(const y of[.45,.9]){
+      const rail=new THREE.Mesh(railGeo,woodMat);
+      rail.position.set(side*6.4,y,-2);seg.add(rail);
+    }
+    if(i%2===0){
+      const tree=new THREE.Group();
+      const trunk=new THREE.Mesh(trunkGeo,trunkMat);trunk.position.y=.9;
+      const leaf=new THREE.Mesh(leafGeo,leafMat);leaf.position.y=3.8;
+      leaf.castShadow=true;tree.add(trunk,leaf);
+      tree.position.set(side*(9.5+((i*7)%5)),0,-1);
+      tree.scale.setScalar(.9+((i*13)%10)/14);
+      seg.add(tree);
+    }
+  }
+  seg.position.z=8-i*4;
+  scene.add(seg);sideObjs.push(seg);
+}
+
+/* ================= Karakter ninja mini, rambut cepak ================= */
+function makeNinja(){
+  const g=new THREE.Group();
+  const cloth=new THREE.MeshStandardMaterial({color:0x2e3242,roughness:.85});
+  const clothDark=new THREE.MeshStandardMaterial({color:0x222633,roughness:.9});
+  const skin=new THREE.MeshStandardMaterial({color:0xd9a066,roughness:.7});
+  const pink=new THREE.MeshStandardMaterial({color:0xd6336c,roughness:.65});
+  const black=new THREE.MeshStandardMaterial({color:0x111111,roughness:.6});
+  const hair=new THREE.MeshStandardMaterial({color:0x1f1a17,roughness:.95});
+  function box(w,h,d,mat,x=0,y=0,z=0){
+    const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat);
+    m.position.set(x,y,z);m.castShadow=true;
+    return m;
+  }
+  function makeLeg(side){
+    const hip=new THREE.Group();
+    hip.position.set(side*.17,.62,0);
+    hip.add(box(.28,.58,.32,clothDark,0,-.29,0));
+    hip.add(box(.3,.14,.42,black,0,-.56,.05));
+    g.add(hip);
+    return hip;
+  }
+  const legL=makeLeg(-1),legR=makeLeg(1);
+  const torso=new THREE.Group();torso.position.y=.62;g.add(torso);
+  torso.add(box(.72,.62,.46,cloth,0,.34,0));
+  torso.add(box(.78,.18,.52,pink,0,.08,0));
+  torso.add(box(.2,.16,.08,pink,0,.08,-.29));
+  const tailL=box(.11,.3,.05,pink,-.09,-.12,-.29);
+  tailL.rotation.z=.25;torso.add(tailL);
+  const tailR=box(.11,.26,.05,pink,.1,-.1,-.29);
+  tailR.rotation.z=-.35;torso.add(tailR);
+  const collarL=box(.34,.09,.03,clothDark,-.14,.58,.24);
+  collarL.rotation.z=-.6;torso.add(collarL);
+  const collarR=box(.34,.09,.03,clothDark,.14,.58,.24);
+  collarR.rotation.z=.6;torso.add(collarR);
+  function makeArm(side){
+    const shoulder=new THREE.Group();
+    shoulder.position.set(side*.46,.56,0);
+    shoulder.add(box(.26,.52,.3,cloth,0,-.24,0));
+    shoulder.add(box(.24,.2,.26,skin,0,-.58,0));
+    shoulder.rotation.z=side*.08;
+    torso.add(shoulder);
+    return shoulder;
+  }
+  const armL=makeArm(-1),armR=makeArm(1);
+  const head=new THREE.Group();head.position.y=1.62;g.add(head);
+  head.add(box(.74,.7,.7,skin,0,0,0));
+  head.add(box(.78,.1,.74,hair,0,.38,0));
+  head.add(box(.78,.34,.06,hair,0,.24,-.36));
+  head.add(box(.06,.3,.72,hair,-.38,.26,0));
+  head.add(box(.06,.3,.72,hair,.38,.26,0));
+  head.add(box(.76,.1,.05,hair,0,.31,.36));
+  head.add(box(.08,.18,.2,skin,-.4,-.08,0));
+  head.add(box(.08,.18,.2,skin,.4,-.08,0));
+  head.add(box(.16,.05,.03,hair,-.16,.13,.36));
+  head.add(box(.16,.05,.03,hair,.16,.13,.36));
+  head.add(box(.09,.14,.03,black,-.16,0,.36));
+  head.add(box(.09,.14,.03,black,.16,0,.36));
+  head.add(box(.08,.1,.05,skin,0,-.1,.37));
+  head.add(box(.18,.05,.03,black,0,-.23,.36));
+  g.rotation.y=Math.PI;
+  scene.add(g);
+  return{group:g,torso,head,armL,armR,legL,legR,
+         landSquash:0,wasAirborne:false};
+}
+const player=makeNinja();
+
+/* ================= Barong khas Bali, warna bervariasi ================= */
+const BARONG_PALETTES=[
+  {face:0xb91c1c,accent:0xf5cd30,mane:0xf5f0e6},
+  {face:0x1f2937,accent:0xf5cd30,mane:0xf5f0e6},
+  {face:0x15803d,accent:0xf5cd30,mane:0xfef3c7},
+  {face:0x7e22ce,accent:0xec4899,mane:0xf5f0e6},
+  {face:0x1d4ed8,accent:0xe5e7eb,mane:0xf5f0e6},
+  {face:0xea580c,accent:0xb91c1c,mane:0x292524}
+];
+let lastPalette=-1;
+function makeBarong(){
+  let pi;
+  do{pi=Math.floor(Math.random()*BARONG_PALETTES.length);}
+  while(pi===lastPalette);
+  lastPalette=pi;
+  const pal=BARONG_PALETTES[pi];
+  const g=new THREE.Group();
+  const white=new THREE.MeshStandardMaterial({color:0xf5f0e6,roughness:.95});
+  const mane=new THREE.MeshStandardMaterial({color:pal.mane,roughness:.95});
+  const face=new THREE.MeshStandardMaterial({color:pal.face,roughness:.6});
+  const accent=new THREE.MeshStandardMaterial(
+    {color:pal.accent,roughness:.35,metalness:.35});
+  const black=new THREE.MeshStandardMaterial({color:0x111111,roughness:.6});
+  const skin=new THREE.MeshStandardMaterial({color:0xd9a066,roughness:.7});
+  const dark=new THREE.MeshStandardMaterial({color:0x2e3242,roughness:.85});
+  function box(w,h,d,mat,x=0,y=0,z=0){
+    const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat);
+    m.position.set(x,y,z);m.castShadow=true;
+    return m;
+  }
+  function ball(r,mat,x=0,y=0,z=0){
+    const m=new THREE.Mesh(new THREE.SphereGeometry(r,14,12),mat);
+    m.position.set(x,y,z);m.castShadow=true;
+    return m;
+  }
+  const body=new THREE.Group();body.position.y=1.25;g.add(body);
+  body.add(box(1.5,1.15,2.6,mane,0,0,-.5));
+  for(let i=0;i<5;i++){
+    body.add(ball(.48,mane,-.55,.28,.55-i*.55));
+    body.add(ball(.48,mane,.55,.28,.55-i*.55));
+    body.add(ball(.52,mane,0,.55,.4-i*.55));
+  }
+  for(let i=0;i<4;i++){
+    body.add(box(.7,.14,.4,i%2?face:accent,0,.82,.35-i*.6));
+  }
+  const tail=new THREE.Group();tail.position.set(0,.35,-1.8);body.add(tail);
+  const tailMesh=box(.28,1.1,.28,mane,0,.5,-.15);
+  tailMesh.rotation.x=-.5;tail.add(tailMesh);
+  tail.add(ball(.34,accent,0,1.05,-.45));
+  const head=new THREE.Group();head.position.set(0,1.65,.95);g.add(head);
+  head.add(ball(.95,mane,0,0,-.25));
+  for(let i=0;i<8;i++){
+    const a=i/8*Math.PI*2;
+    head.add(ball(.34,mane,Math.cos(a)*.85,Math.sin(a)*.8,-.15));
+  }
+  head.add(box(1.15,1.05,.55,face,0,0,.25));
+  head.add(box(1.2,.28,.6,accent,0,.52,.25));
+  const browL=box(.42,.13,.1,black,-.3,.34,.56);browL.rotation.z=.35;head.add(browL);
+  const browR=box(.42,.13,.1,black,.3,.34,.56);browR.rotation.z=-.35;head.add(browR);
+  for(const x of[-.3,.3]){
+    head.add(ball(.21,white,x,.14,.55));
+    head.add(ball(.1,black,x,.14,.72));
+    head.add(ball(.035,white,x+.04,.2,.8));
+  }
+  head.add(ball(.2,accent,0,-.12,.58));
+  head.add(ball(.07,black,-.09,-.2,.72));
+  head.add(ball(.07,black,.09,-.2,.72));
+  head.add(ball(.16,accent,-.48,-.18,.5));
+  head.add(ball(.16,accent,.48,-.18,.5));
+  for(const x of[-.38,-.14,.14,.38]){
+    const fang=new THREE.Mesh(new THREE.ConeGeometry(.09,.34,8),white);
+    fang.rotation.x=Math.PI;
+    fang.position.set(x,-.48,.55);
+    head.add(fang);
+  }
+  const jaw=new THREE.Group();jaw.position.set(0,-.42,.3);head.add(jaw);
+  jaw.add(box(.95,.24,.6,face,0,-.12,.15));
+  for(const x of[-.3,0,.3]){
+    const tooth=new THREE.Mesh(new THREE.ConeGeometry(.08,.26,8),white);
+    tooth.position.set(x,.08,.38);
+    jaw.add(tooth);
+  }
+  const beard=box(.55,.85,.18,mane,0,-.75,.42);
+  beard.rotation.x=.12;head.add(beard);
+  head.add(ball(.3,mane,0,-1.15,.45));
+  for(const x of[-.68,.68]){
+    const ear=new THREE.Mesh(new THREE.ConeGeometry(.22,.5,8),face);
+    ear.position.set(x,.55,0);ear.rotation.z=x<0?.5:-.5;
+    head.add(ear);
+    head.add(ball(.12,accent,x,.72,0));
+  }
+  head.add(box(.85,.2,.5,accent,0,.78,.1));
+  head.add(box(.6,.2,.42,face,0,.96,.1));
+  const crownTop=new THREE.Mesh(new THREE.ConeGeometry(.3,.65,8),accent);
+  crownTop.position.set(0,1.35,.1);crownTop.castShadow=true;head.add(crownTop);
+  head.add(ball(.13,face,0,1.72,.1));
+  for(const x of[-.42,.42]){
+    const spike=new THREE.Mesh(new THREE.ConeGeometry(.14,.5,8),accent);
+    spike.position.set(x,1.05,.1);head.add(spike);
+  }
+  const legs=[];
+  for(const[x,z]of[[-.42,.55],[.42,.55],[-.42,-1.35],[.42,-1.35]]){
+    const hip=new THREE.Group();
+    hip.position.set(x,.85,z);
+    hip.add(box(.3,.62,.34,dark,0,-.31,0));
+    hip.add(box(.32,.16,.46,skin,0,-.68,.06));
+    g.add(hip);legs.push(hip);
+  }
+  scene.add(g);
+  return{group:g,body,head,jaw,tail,legs,phase:Math.random()*6};
+}
+
+/* ================= Rintangan ================= */
+const obstacles=[];
+function makeObstacle(type){
+  const g=new THREE.Group();
+  if(type==='log'){
+    const log=new THREE.Mesh(new THREE.CylinderGeometry(.5,.5,3,12),
+      new THREE.MeshStandardMaterial({color:0x8b5a2b}));
+    log.rotation.z=Math.PI/2;log.position.y=.5;log.castShadow=true;g.add(log);
+    for(const x of[-1.2,1.2]){
+      const ring=new THREE.Mesh(new THREE.CylinderGeometry(.52,.52,.12,12),
+        new THREE.MeshStandardMaterial({color:0xd7a98a}));
+      ring.rotation.z=Math.PI/2;ring.position.set(x,.5,0);g.add(ring);
+    }
+  }else if(type==='barrels'){
+    for(const[x,z]of[[-.8,0],[.8,0],[0,-.2]]){
+      const b=new THREE.Mesh(new THREE.CylinderGeometry(.62,.62,1.5,12),
+        new THREE.MeshStandardMaterial({color:0xb45309}));
+      b.position.set(x,.75,z);b.castShadow=true;g.add(b);
+      const ring=new THREE.Mesh(new THREE.TorusGeometry(.63,.06,8,18),
+        new THREE.MeshStandardMaterial({color:0x374151}));
+      ring.rotation.x=Math.PI/2;ring.position.set(x,1.1,z);g.add(ring);
+    }
+  }else if(type==='gate'){
+    for(const x of[-1.55,1.55]){
+      const post=new THREE.Mesh(new THREE.BoxGeometry(.28,3.4,.28),woodMat);
+      post.position.set(x,1.7,0);post.castShadow=true;g.add(post);
+    }
+    const bar=new THREE.Mesh(new THREE.BoxGeometry(3.4,.85,.22),
+      new THREE.MeshStandardMaterial({color:0xd32f2f}));
+    bar.position.y=2.55;bar.castShadow=true;g.add(bar);
+    const stripe=new THREE.Mesh(new THREE.BoxGeometry(3.42,.3,.24),
+      new THREE.MeshStandardMaterial({color:0xf8fafc}));
+    stripe.position.y=2.55;g.add(stripe);
+  }else if(type==='barong'){
+    const enemy=makeBarong();
+    scene.remove(enemy.group);
+    g.add(enemy.group);
+    g.userData.enemy=enemy;
+  }else if(type==='hay'){
+    const hay=new THREE.Mesh(new THREE.CylinderGeometry(.85,.85,2.4,12),
+      new THREE.MeshStandardMaterial({color:0xe8c95a}));
+    hay.rotation.z=Math.PI/2;hay.position.y=.85;hay.castShadow=true;g.add(hay);
+  }
+  return g;
+}
+let spawnZ=-70;
+function spawnRow(z){
+  const types=['log','barrels','gate','hay','barong'];
+  const freeLane=Math.floor(Math.random()*3);
+  const obstacleLanes=[];
+  for(let lane=0;lane<3;lane++){
+    if(lane===freeLane)continue;
+    if(Math.random()<.3)continue;
+    const type=types[Math.floor(Math.random()*types.length)];
+    const mesh=makeObstacle(type);
+    mesh.position.set(LANES[lane],0,z);
+    scene.add(mesh);
+    obstacles.push({mesh,type,lane,ownSpeed:type==='barong'?7:0});
+    obstacleLanes.push(lane);
+  }
+  spawnLetters(z+11,obstacleLanes);
+}
+
+/* ================= Game state ================= */
+const START_SPEED=18;
+const MAX_SPEED=38;
+const ACCEL=.6;
+let playing=false,wordDoneTimer=0;
+let lane=1,vy=0,jumpY=0,duckTimer=0;
+let speed=START_SPEED,distance=0,runPhase=0;
+const distEl=document.getElementById('dist');
+const starEl=document.getElementById('stars');
+const wordEl=document.getElementById('words');
+function updateHUD(){
+  distEl.textContent=Math.floor(distance);
+  starEl.textContent=starCount;
+  wordEl.textContent=foundCount;
+  renderHearts();
+}
+function reset(){
+  obstacles.forEach(o=>scene.remove(o.mesh));obstacles.length=0;
+  letters.forEach(L=>scene.remove(L.mesh));letters.length=0;
+  lane=1;vy=0;jumpY=0;duckTimer=0;wordDoneTimer=0;shakeTimer=0;
+  speed=START_SPEED;distance=0;lastDecoy=null;sinceTarget=0;hearts=3;
+  foundCount=0;starCount=0;letterRow=0;word=null;
+  player.group.position.set(0,0,0);
+  player.group.rotation.set(0,Math.PI,0);
+  player.group.scale.set(1,1,1);
+  newWord();
+  for(let z=-55;z>=-145;z-=22)spawnRow(z);
+  spawnZ=-167;
+  updateHUD();
+}
+const msg=document.getElementById('msg'),card=document.getElementById('card');
+function showCard(title,body,btn){
+  card.innerHTML='<h2>'+title+'</h2><p>'+body+'</p>'+
+    '<button id="goBtn">'+btn+'</button>';
+  msg.style.display='flex';
+  document.getElementById('goBtn').onclick=()=>{
+    initAudio();msg.style.display='none';
+    reset();playing=true;
+  };
+}
+function gameOver(reason){
+  if(!playing&&msg.style.display==='flex')return;
+  playing=false;
+  playOof(.65,.85);navigator.vibrate?.(300);
+  updateHUD();
+  showCard('💥 OOF! '+reason,
+    'Jarak: <b>'+Math.floor(distance)+'m</b><br>'+
+    '📖 Kata selesai: <b>'+foundCount+'</b><br>'+
+    '⭐ Bintang: <b>'+starCount+'</b><br>'+
+    '❤️ Hati tersisa: <b>'+Math.max(0,hearts)+'</b>',
+    '↻ Lari Lagi');
+}
+
+/* ================= Input ================= */
+function moveLeft(){if(playing&&lane>0)lane--;}
+function moveRight(){if(playing&&lane<2)lane++;}
+function jump(){if(playing&&jumpY===0){vy=10.5;duckTimer=0;}}
+function duck(){
+  if(!playing)return;
+  if(jumpY>0)vy=-22;
+  duckTimer=.65;
+}
+addEventListener('keydown',e=>{
+  const k=e.key.toLowerCase();
+  if(k==='arrowleft'||k==='a')moveLeft();
+  else if(k==='arrowright'||k==='d')moveRight();
+  else if(k==='arrowup'||k==='w'||k===' ')jump();
+  else if(k==='arrowdown'||k==='s')duck();
+});
+let touchX=0,touchY=0;
+const el=document.getElementById('game');
+el.addEventListener('pointerdown',e=>{touchX=e.clientX;touchY=e.clientY;});
+el.addEventListener('pointerup',e=>{
+  const dx=e.clientX-touchX,dy=e.clientY-touchY;
+  if(Math.max(Math.abs(dx),Math.abs(dy))<24){jump();return;}
+  if(Math.abs(dx)>Math.abs(dy))dx>0?moveRight():moveLeft();
+  else dy<0?jump():duck();
+});
+
+/* ================= Loop ================= */
+const clock=new THREE.Clock();
+function animate(){
+  requestAnimationFrame(animate);
+  const dt=Math.min(clock.getDelta(),.05);
+  const time=clock.elapsedTime;
+  if(playing){
+    speed=Math.min(MAX_SPEED,speed+dt*ACCEL);
+    distance+=speed*dt;
+    runPhase+=dt*(5+speed*.62);
+    if(wordDoneTimer>0){
+      wordDoneTimer-=dt;
+      if(wordDoneTimer<=0)newWord();
+    }
+    const px=player.group.position.x;
+    const laneRate=9+speed*.28;
+    player.group.position.x+=(LANES[lane]-px)*Math.min(1,dt*laneRate);
+    player.group.rotation.z=(player.group.position.x-px)*.55;
+    if(vy!==0||jumpY>0){
+      vy-=27*dt;jumpY+=vy*dt;
+      if(jumpY<=0){jumpY=0;vy=0;}
+    }
+    if(duckTimer>0)duckTimer-=dt;
+    const ducking=duckTimer>0&&jumpY===0;
+    player.group.rotation.x=jumpY>0
+      ?THREE.MathUtils.clamp(vy*.018,-.25,.2):0;
+    const move=speed*dt;
+    for(const d of dashes){d.position.z+=move;
+      if(d.position.z>10)d.position.z-=136;}
+    for(const s of sideObjs){s.position.z+=move;
+      if(s.position.z>10)s.position.z-=120;}
+    for(let i=obstacles.length-1;i>=0;i--){
+      const o=obstacles[i];
+      o.mesh.position.z+=(speed+o.ownSpeed)*dt;
+      if(o.mesh.userData.enemy){
+        const e=o.mesh.userData.enemy;
+        e.phase+=dt*(7+(speed+o.ownSpeed)*.4);
+        e.legs.forEach((leg,n)=>{
+          leg.rotation.x=Math.sin(e.phase+(n%2)*Math.PI)*.9;});
+        e.head.rotation.z=Math.sin(e.phase*.5)*.16;
+        e.head.rotation.y=Math.sin(e.phase*.35)*.22;
+        e.head.position.y=1.65+Math.abs(Math.sin(e.phase))*.14;
+        e.jaw.rotation.x=.25+Math.abs(Math.sin(e.phase*.7))*.45;
+        e.body.position.y=1.25+Math.abs(Math.cos(e.phase))*.1;
+        e.tail.rotation.z=Math.sin(e.phase*.6)*.35;
+      }
+      const sameLane=Math.abs(o.mesh.position.x-player.group.position.x)<1.55;
+      if(sameLane&&Math.abs(o.mesh.position.z)<(o.type==='barong'?3.2:1.15)){
+        if(o.type==='gate'&&!ducking)
+          return gameOver('Kepala kena portal! Menunduk ↓, jangan lompat');
+        if((o.type==='log'||o.type==='hay')&&jumpY<.85)
+          return gameOver('Nabrak rintangan! Lompat ↑');
+        if(o.type==='barrels'&&jumpY<1.35)
+          return gameOver('Nabrak tong! Pindah jalur');
+        if(o.type==='barong')
+          return gameOver('Ditabrak Barong!');
+      }
+      if(o.mesh.position.z>14){
+        scene.remove(o.mesh);obstacles.splice(i,1);
+      }
+    }
+    for(let i=letters.length-1;i>=0;i--){
+      const L=letters[i];
+      L.mesh.position.z+=move;
+      L.mesh.position.y=L.baseY+Math.sin(time*3+L.mesh.position.x)*.15;
+      const heightOk=Math.abs((1.7+jumpY)-L.baseY)<1.45;
+      if(!L.taken&&wordDoneTimer<=0&&heightOk&&
+         Math.abs(L.mesh.position.z)<1.3&&
+         Math.abs(L.mesh.position.x-player.group.position.x)<1.5){
+        L.taken=true;
+        scene.remove(L.mesh);letters.splice(i,1);
+        if(L.isLetter&&L.syl===word[sylIndex]){
+          sylIndex++;
+          playCorrect();
+          navigator.vibrate?.(80);
+          sinceTarget=0;
+          if(sylIndex>=word.length){
+            foundCount++;
+            speed=START_SPEED;
+            const healed=healHeart();
+            renderClue();
+            clueLabel.textContent=healed
+              ?'🎉 KATA SELESAI! +1 ❤️'
+              :'🎉 KATA SELESAI!';
+            clueEl.classList.remove('pop');void clueEl.offsetWidth;
+            clueEl.classList.add('pop');
+            wordDoneTimer=1.1;
+          }else{
+            renderClue();
+          }
+        }else if(L.isLetter){
+          wrongFeedback();
+        }else{
+          starCount++;
+          playStar();
+        }
+        updateHUD();
+        continue;
+      }
+      if(L.mesh.position.z>12){scene.remove(L.mesh);letters.splice(i,1);}
+    }
+    spawnZ+=move;
+    if(spawnZ>-70){spawnRow(spawnZ-97);spawnZ-=22;}
+    updateHUD();
+  }else{
+    runPhase+=dt*2;
+  }
+  const run=runPhase;
+  const duckingNow=duckTimer>0&&jumpY===0;
+  const smooth=(obj,axis,target,rate=18)=>{
+    obj.rotation[axis]+=(target-obj.rotation[axis])
+      *Math.min(1,dt*rate);
+  };
+  const swing=Math.sin(run);
+  let legLX,legRX,armLX,armRX,armLZ,armRZ,lean;
+  if(jumpY>0){
+    legLX=-.8;legRX=.6;
+    armLX=-2.6;armRX=-2.2;armLZ=.5;armRZ=-.5;lean=.05;
+  }else if(duckingNow){
+    legLX=-1.1;legRX=.7;
+    armLX=.8;armRX=.8;armLZ=.25;armRZ=-.25;lean=.7;
+  }else{
+    legLX=swing*1.05;legRX=-swing*1.05;
+    armLX=-swing*.95;armRX=swing*.95;
+    armLZ=.1;armRZ=-.1;lean=.18;
+  }
+  const rate=jumpY>0?13:40;
+  smooth(player.legL,'x',legLX,rate);
+  smooth(player.legR,'x',legRX,rate);
+  smooth(player.armL,'x',armLX,rate);
+  smooth(player.armR,'x',armRX,rate);
+  smooth(player.armL,'z',armLZ,rate);
+  smooth(player.armR,'z',armRZ,rate);
+  smooth(player.torso,'x',lean,10);
+  smooth(player.torso,'y',jumpY>0||duckingNow?0:swing*.14,30);
+  smooth(player.head,'x',duckingNow?.3:-.06,10);
+  smooth(player.head,'y',jumpY>0||duckingNow?0:swing*-.07,30);
+  player.head.position.y=1.62+
+    (playing&&jumpY===0?Math.abs(Math.cos(run))*.05:0);
+  if(player.wasAirborne&&jumpY===0)player.landSquash=1;
+  player.wasAirborne=jumpY>0;
+  player.landSquash=Math.max(0,player.landSquash-dt*5);
+  const squashY=(duckingNow?.68:1)
+    -Math.sin(player.landSquash*Math.PI)*.14;
+  player.group.scale.y+=(squashY-player.group.scale.y)
+    *Math.min(1,dt*16);
+  player.group.scale.x=player.group.scale.z=
+    1+Math.sin(player.landSquash*Math.PI)*.09;
+  player.group.position.y=jumpY+
+    (playing&&jumpY===0&&!duckingNow
+      ?Math.abs(Math.cos(run))*.1:0);
+  if(shakeTimer>0){
+    shakeTimer-=dt;
+    player.group.position.x+=(Math.random()-.5)*.22;
+    player.group.rotation.z=(Math.random()-.5)*.25;
+  }
+  camera.position.x+=(player.group.position.x*.55-camera.position.x)*.08;
+  camera.position.y=4.9+jumpY*.35;
+  camera.position.z=8.6;
+  camera.lookAt(player.group.position.x*.8,1.5,-9);
+  renderer.render(scene,camera);
+}
+
+reset();
+showCard('🏃 Lari Aksara Bali',
+  'Susun kata dari clue di atas.<br>'+
+  'Misalnya <b>BO LA</b>: ambil ᬩᭀ, clue jadi <b>ᬩᭀ LA</b>, lalu ambil ᬮ.<br><br>'+
+  '❤️❤️❤️ Salah huruf = hati berkurang satu<br>'+
+  '📖 Selesai satu kata = pulih 1 hati<br>'+
+  'Hati habis atau nabrak rintangan = game over<br>'+
+  '🚧 Portal merah harus dilewati sambil menunduk,<br>'+
+  'melompat tetap menabrak!<br>'+
+  '👹 Awas Barong warna-warni berlari dari depan!<br><br>'+
+  'Geser ◀ ▶ jalur · ▲ lompat · ▼ menunduk',
+  '▶ Mulai Lari!');
+animate();
+
+addEventListener('resize',()=>{
+  camera.aspect=innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+});
+</script>
+<script>
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js');
+}
+</script>
+</body>
+</html>
